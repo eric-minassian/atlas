@@ -15,11 +15,12 @@ import {
 import { IngestError } from './ingest/source.ts';
 
 /**
- * How long each run listens to aisstream.io. Vessels under way report every
- * few seconds, so one listen hears nearly all of them; moored and anchored
- * ones report every few minutes, and the merge keeps them for hours between
- * reports. aisstream.io allows 3 connections per key, shared by every stage,
- * and a run holds one only this long.
+ * How long each run listens to aisstream.io. It relays about 65 position
+ * reports a second for the whole world, so one listen hears about 3,000
+ * vessels; the merge keeps vessels under way for half an hour and moored ones
+ * for three hours, so the snapshot builds up over runs. aisstream.io allows 3
+ * connections per key, shared by every stage, and a run holds one only this
+ * long (after connecting).
  */
 export const LISTEN = Duration.seconds(45);
 /** Each Digitraffic poll reaches back this far before the previous run's, so nothing falls between. */
