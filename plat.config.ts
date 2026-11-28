@@ -37,9 +37,10 @@ const app = defineApp({
   queues: { refresh: queue<RefreshJob>({ maxAttempts: 1 }) },
   crons: {
     tick: { schedule: 'rate(1 minute)', maxAttempts: 1 },
-    // Mostly waiting on the socket, so little memory, in a function of its own. aisstream.io
-    // allows 3 connections per key, shared by every stage; each run holds one for 45 s.
-    ships: { schedule: 'rate(5 minutes)', memoryMb: 256, timeoutSeconds: 90, maxAttempts: 1 },
+    // Mostly waiting on the socket, so little memory, in a function of its own; up to 40 s to
+    // connect and 45 s listening. aisstream.io allows 3 connections per key, shared by every
+    // stage; each run holds one for about a minute.
+    ships: { schedule: 'rate(5 minutes)', memoryMb: 256, timeoutSeconds: 120, maxAttempts: 1 },
   },
 });
 

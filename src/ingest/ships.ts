@@ -1,4 +1,4 @@
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Duration, Effect, Option, Predicate, Schema } from 'effect';
 import { Socket } from 'effect/socket';
 import type { ShipData } from '../domain.ts';
 import { type Columns, decodeJson, get, IngestError, okText, round } from './source.ts';
@@ -13,6 +13,8 @@ const AISSTREAM_URL = 'wss://stream.aisstream.io/v0/stream';
 const DIGITRAFFIC_URL = 'https://meri.digitraffic.fi/api/ais/v1';
 /** A connection that delivers nothing for this long has stalled. */
 const QUIET = '2 minutes';
+/** aisstream.io can take half a minute to answer the WebSocket upgrade (13-27 s in November 2026). */
+export const OPEN_TIMEOUT = Duration.seconds(40);
 /** A vessel under way that goes unheard this long has left coverage. */
 const MOVING_TTL_S = 30 * 60;
 /** Moored and anchored vessels report every few minutes and move little, so they're kept longer. */
@@ -398,7 +400,7 @@ export const streamAisstream = Effect.fnUntraced(function* (
   hear: (batch: AisCollector) => Effect.Effect<void>,
 ) {
   let messages = 0;
-  const socket = yield* Socket.makeWebSocket(AISSTREAM_URL, { openTimeout: '10 seconds' });
+  const socket = yield* Socket.makeWebSocket(AISSTREAM_URL, { openTimeout: OPEN_TIMEOUT });
   const ended = yield* Effect.gen(function* () {
     const reader = yield* socket.reader;
     const writer = yield* socket.writer;

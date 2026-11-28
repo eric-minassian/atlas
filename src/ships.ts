@@ -1,10 +1,11 @@
 import { Metrics, Secrets } from '@ericminassian/platform';
-import { Clock, Duration, Effect, Option, Redacted, Result } from 'effect';
+import { Clock, Deferred, Duration, Effect, Option, Redacted, Result } from 'effect';
 import { feeds } from './catalog.ts';
 import { FeedStore } from './feeds.ts';
 import {
   mergeShips,
   mergeStatic,
+  OPEN_TIMEOUT,
   type Position,
   readDigitraffic,
   STATIONARY_TTL_S,
@@ -41,20 +42,30 @@ class Heard {
 }
 
 /**
- * One aisstream.io connection for `LISTEN`, heard into `heard`. Answers why
- * the connection ended early, if it did; fails when it can't connect, the key
- * is refused, or nothing arrives.
+ * One aisstream.io connection, heard into `heard` for `LISTEN` from its first
+ * message: opening it can take most of `OPEN_TIMEOUT`. Answers why the
+ * connection ended early, if it did; fails when it can't connect, the key is
+ * refused, or nothing arrives in time.
  */
 const listenAisstream = Effect.fnUntraced(function* (key: string, heard: Heard) {
   let messages = 0;
-  const result = yield* streamAisstream(key, (batch) =>
-    Effect.sync(() => {
+  const first = yield* Deferred.make<void>();
+  const stream = streamAisstream(key, (batch) =>
+    Effect.suspend(() => {
       messages += batch.messages;
       heard.add(batch.positions.values(), batch.statics.values());
+      return Effect.asVoid(Deferred.succeed(first, undefined));
     }),
-  ).pipe(Effect.timeoutOption(LISTEN));
+  ).pipe(Effect.map(({ ended }) => Option.some(ended)));
+  const listened = Deferred.await(first).pipe(
+    Effect.andThen(Effect.sleep(LISTEN)),
+    Effect.as(Option.none<string>()),
+  );
+  const result = yield* Effect.raceFirst(stream, listened).pipe(
+    Effect.timeoutOption(Duration.sum(OPEN_TIMEOUT, LISTEN)),
+  );
   if (messages === 0) return yield* new IngestError({ message: 'aisstream.io sent nothing' });
-  return Option.map(result, ({ ended }) => ended);
+  return Option.flatten(result);
 });
 
 /**
