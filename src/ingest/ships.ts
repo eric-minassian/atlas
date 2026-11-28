@@ -5,9 +5,9 @@ import { type Columns, decodeJson, get, IngestError, okText, round } from './sou
 
 /**
  * Ships from AIS. aisstream.io relays a worldwide network of volunteer
- * receivers over a WebSocket, which the `ships` service (src/ships.ts) holds
- * open; Fintraffic's Digitraffic (the Baltic, no key) is polled, so the layer
- * works without an aisstream key too.
+ * receivers over a WebSocket, which the `ships` cron (src/ships.ts) listens
+ * to for a while each run; Fintraffic's Digitraffic (the Baltic, no key) is
+ * polled, so the layer works without an aisstream key too.
  */
 const AISSTREAM_URL = 'wss://stream.aisstream.io/v0/stream';
 const DIGITRAFFIC_URL = 'https://meri.digitraffic.fi/api/ais/v1';

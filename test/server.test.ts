@@ -201,7 +201,7 @@ describe('api', () => {
           ['volcanoes', null, 86400],
           ['aurora', null, 300],
           ['rivers', null, 900],
-          ['ships', null, 60],
+          ['ships', null, 300],
           ['airports', null, 86400],
           ['transitFeeds', null, 86400],
           ['bikeSystems', null, 900],
