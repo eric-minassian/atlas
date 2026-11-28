@@ -29,8 +29,8 @@ export { IngestError } from './source.ts';
 /**
  * Every scheduled feed's source. Adding a dataset: add its id and payload
  * schema to src/domain.ts, its metadata to src/catalog.ts, a source module
- * here, and a layer in web/src/layers. A source that pushes (a WebSocket) needs
- * a service instead, like ships (src/ships.ts).
+ * here, and a layer in web/src/layers. A source that pushes (a WebSocket) is
+ * listened to by a cron of its own instead, like ships (src/ships.ts).
  */
 export class Sources extends Context.Service<Sources, { readonly [F in ScheduledFeedId]: Source<F> }>()(
   'atlas/ingest/Sources',

@@ -35,7 +35,7 @@ export const feedIds = [
 export const FeedId = Schema.Literals(feedIds);
 export type FeedId = typeof FeedId.Type;
 
-/** Feeds a long-running service publishes as their source streams in (src/ships.ts), not the worker. */
+/** Feeds whose source is a stream, published by a cron of their own that listens to it (src/ships.ts), not by `refresh`. */
 export const streamedFeedIds = ['ships'] as const satisfies ReadonlyArray<FeedId>;
 export type StreamedFeedId = (typeof streamedFeedIds)[number];
 

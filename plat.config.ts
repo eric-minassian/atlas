@@ -4,8 +4,9 @@ import type { RefreshJob } from './src/domain.ts';
 // Atlas pulls public datasets on a schedule and serves them as snapshots.
 // `tick` runs every minute and queues a `refresh` for each feed that is due;
 // each refresh runs on its own, so a slow or failing source never holds up the
-// others. Ship positions arrive as a stream instead: the `ships` service holds
-// the connection and publishes a snapshot every minute. Snapshots are files in
+// others. Ship positions arrive as a stream instead: the `ships` cron listens
+// for 45 s every five minutes and merges what it heard into the last snapshot.
+// Snapshots are files in
 // the public `feeds` store, which browsers read from the edge; the db keeps
 // each feed's state (current version, last success, errors).
 const app = defineApp({
@@ -34,10 +35,12 @@ const app = defineApp({
   // One attempt each: a refresh records a failing source itself, and the next tick tries
   // again, so a platform retry would only race the next refresh of the same feed.
   queues: { refresh: queue<RefreshJob>({ maxAttempts: 1 }) },
-  crons: { tick: { schedule: 'rate(1 minute)', maxAttempts: 1 } },
-  // aisstream.io allows 3 connections per key, shared by every stage: prod holds one,
-  // and previews hold one for the first 30 minutes after each deploy.
-  services: { ships: { entry: 'src/ships.ts' } },
+  crons: {
+    tick: { schedule: 'rate(1 minute)', maxAttempts: 1 },
+    // Mostly waiting on the socket, so little memory, in a function of its own. aisstream.io
+    // allows 3 connections per key, shared by every stage; each run holds one for 45 s.
+    ships: { schedule: 'rate(5 minutes)', memoryMb: 256, timeoutSeconds: 90, maxAttempts: 1 },
+  },
 });
 
 export default app;

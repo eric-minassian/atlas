@@ -1,6 +1,6 @@
 /**
  * What each feed is and where it comes from. Shared by the worker (refresh
- * intervals), the ships service and the web app (layer names, attribution, and
+ * intervals), the ships cron and the web app (layer names, attribution, and
  * where snapshots are).
  */
 import type { FeedId } from './domain.ts';
@@ -143,8 +143,8 @@ export const feeds: { readonly [F in FeedId]: FeedInfo } = {
       url: 'https://aisstream.io',
       license: 'aisstream.io terms; Fintraffic / digitraffic.fi, CC BY 4.0',
     },
-    // Streamed: the `ships` service publishes what it heard each minute.
-    intervalSeconds: 60,
+    // Streamed: the `ships` cron publishes what it heard every five minutes.
+    intervalSeconds: 5 * 60,
   },
   airports: {
     title: 'Airports',

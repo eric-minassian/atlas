@@ -1,10 +1,8 @@
 import { assert, describe, it } from '@effect/vitest';
 import { Platform } from '@ericminassian/platform';
-import { captureTelemetry } from '@ericminassian/platform/testing';
-import { Effect, Exit, Fiber, Layer, Option, Scope } from 'effect';
+import { Effect, Fiber, Layer, Option } from 'effect';
 import { Socket } from 'effect/socket';
 import { TestClock } from 'effect/testing';
-import { afterEach, beforeEach } from 'vitest';
 import type { ShipData } from '../src/domain.ts';
 import { FeedStore } from '../src/feeds.ts';
 import {
@@ -16,7 +14,7 @@ import {
   readDigitraffic,
   streamAisstream,
 } from '../src/ingest/ships.ts';
-import { listen, ShipsLayer, ShipTracker } from '../src/ships.ts';
+import { LISTEN, refreshShips } from '../src/ships.ts';
 import { fakeHttp, fixture } from './support.ts';
 
 const NOW = Date.parse('2026-11-16T01:22:10Z') / 1000;
@@ -331,119 +329,121 @@ describe('ships: Digitraffic', () => {
   );
 });
 
-/** The tracker on `platform`, with the feed store it publishes to. */
-const trackerOn = (platform: Layer.Layer<Platform.Services>) =>
-  ShipTracker.layer.pipe(Layer.provideMerge(FeedStore.layer), Layer.provideMerge(platform));
+/** What the `ships` cron runs on: the feed store on `platform`, Digitraffic over `http`, aisstream.io over `socket`. */
+const shipsOn = (
+  platform: Layer.Layer<Platform.Services>,
+  http = fakeHttp(),
+  socket = scriptedSocket(recordedMessages, { code: 1006, reason: '' }),
+) =>
+  Layer.mergeAll(
+    FeedStore.layer.pipe(Layer.provideMerge(platform)),
+    http.layer,
+    Layer.succeed(Socket.WebSocketConstructor)(socket.make),
+  );
+
+const withKey = { secrets: { AISSTREAM_KEY: 'test-key' } };
+/** When the recorded aisstream.io messages were heard. */
+const RECORDED_MS = Date.parse('2026-11-16T01:22:05Z');
+const AISSTREAM = [431011136, 211518790, 338534526, 314322000];
 
 const published = Effect.gen(function* () {
   const store = yield* FeedStore;
   return Option.getOrThrow(yield* store.payload('ships'));
 });
+const shipsState = Effect.flatMap(FeedStore, (store) => Effect.map(store.states, (s) => s.get('ships')));
 
-describe('ships: tracker', () => {
-  it.effect("publishes what it heard, and fills in static data heard before a vessel's position", () =>
+describe('ships: cron', () => {
+  it.effect('publishes what aisstream.io and Digitraffic said in one snapshot', () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const tracker = yield* ShipTracker;
-      const now = NOW_MS / 1000;
-      yield* tracker.hear([position(1, now - 10, 12)], [{ mmsi: 2, name: 'EARLY BIRD', length: 90 }]);
-      const first = yield* tracker.publish;
-      assert.deepStrictEqual([...first.mmsi], [1]);
-
-      yield* TestClock.adjust('1 minute');
-      yield* tracker.hear([position(2, now + 50, 0, 5)], []);
-      const second = yield* published;
-      assert.deepStrictEqual([...second.mmsi], [1]);
-      yield* tracker.publish;
-      const third = yield* published;
-      assert.deepStrictEqual(
-        [...third.mmsi].toSorted((a, b) => a - b),
-        [1, 2],
-      );
-      assert.deepStrictEqual([row(third, 2)?.name, row(third, 2)?.length], ['EARLY BIRD', 90]);
-      const status = (yield* (yield* FeedStore).states).get('ships');
-      assert.strictEqual(status?.count, 2);
-      assert.strictEqual(status?.intervalSeconds, 60);
-    }).pipe(Effect.provide(trackerOn(Platform.layerMemory()))),
+      yield* TestClock.setTime(RECORDED_MS);
+      yield* refreshShips;
+      const data = yield* published;
+      assert.includeMembers([...data.mmsi], [...AISSTREAM, 255806247]);
+      assert.strictEqual(row(data, 431011136)?.name, 'YAMABISHIMARU NO.18');
+      const state = yield* shipsState;
+      assert.strictEqual(state?.count, data.mmsi.length);
+      assert.strictEqual(state?.intervalSeconds, 5 * 60);
+    }).pipe(Effect.provide(shipsOn(Platform.layerMemory(withKey)))),
   );
 
-  it.effect('starts from the last published snapshot, so a restart keeps the map', () =>
+  it.effect('listens for 45 seconds, then lets the connection go', () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const platform = yield* Layer.build(Platform.layerMemory());
-      const shared = Layer.succeedContext(platform);
-      yield* Effect.gen(function* () {
-        const tracker = yield* ShipTracker;
-        yield* tracker.hear([position(7, NOW_MS / 1000, 0, 5)], [{ mmsi: 7, name: 'STAYS' }]);
-        yield* tracker.publish;
-      }).pipe(Effect.provide(trackerOn(shared)));
-      yield* TestClock.adjust('1 minute');
-      const restarted = yield* Effect.flatMap(ShipTracker, (t) => t.publish).pipe(
-        Effect.provide(trackerOn(shared)),
+      yield* TestClock.setTime(RECORDED_MS);
+      const socket = scriptedSocket(recordedMessages);
+      const layer = shipsOn(Platform.layerMemory(withKey), fakeHttp(), socket);
+      const run = yield* Effect.forkChild(
+        Effect.andThen(refreshShips, published).pipe(Effect.provide(layer)),
       );
-      assert.deepStrictEqual([row(restarted, 7)?.name], ['STAYS']);
+      // The scripted socket delivers on the event loop; then nothing more comes.
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      yield* TestClock.adjust(LISTEN);
+      const data = yield* Fiber.join(run);
+      assert.includeMembers([...data.mmsi], AISSTREAM);
+      assert.lengthOf(socket.sent, 1);
     }),
   );
-});
 
-describe('ships: service', () => {
-  let telemetry: ReturnType<typeof captureTelemetry>;
-  beforeEach(() => {
-    telemetry = captureTelemetry();
-  });
-  afterEach(() => telemetry.stop());
-  /** The service's units of work, as the console counts them. */
-  const jobs = () =>
-    telemetry.events.flatMap((e) => (e.t === 'job' && e.kind === 'service' ? [`${e.name} ${e.status}`] : []));
-
-  it.effect('polls Digitraffic at once, publishes every minute, and once more when it stops', () =>
+  it.effect('keeps what earlier runs heard, and polls Digitraffic from where the last poll was', () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(NOW_MS);
-      const platform = yield* Layer.build(Platform.layerMemory());
+      yield* TestClock.setTime(RECORDED_MS);
+      const platform = Layer.succeedContext(yield* Layer.build(Platform.layerMemory(withKey)));
       const http = fakeHttp();
-      const versions = Effect.map(
-        Effect.flatMap(FeedStore, (store) => store.states),
-        (states) => states.get('ships')?.version,
-      ).pipe(Effect.provide(FeedStore.layer.pipe(Layer.provide(Layer.succeedContext(platform)))));
+      yield* refreshShips.pipe(Effect.provide(shipsOn(platform, http)));
+      const first = yield* shipsState.pipe(Effect.provide(shipsOn(platform)));
 
-      const scope = yield* Scope.make();
-      yield* Layer.buildWithScope(
-        ShipsLayer.pipe(Layer.provide([Layer.succeedContext(platform), http.layer])),
-        scope,
+      yield* TestClock.adjust('5 minutes');
+      http.calls.length = 0;
+      const refused = scriptedSocket(['{"error":"Api Key Is Not Valid"}'], { code: 1000, reason: '' });
+      const data = yield* Effect.andThen(refreshShips, published).pipe(
+        Effect.provide(shipsOn(platform, http, refused)),
       );
-      yield* TestClock.adjust('1 second');
-      assert.isAbove(http.calls.length, 0);
-      assert.isUndefined(yield* versions);
+      assert.includeMembers([...data.mmsi], AISSTREAM);
+      const locations = http.calls.find((c) => c.url.pathname.endsWith('/locations'));
+      assert.strictEqual(
+        locations?.url.searchParams.get('from'),
+        String((first?.fetchedAt ?? 0) - 45_000 - 30_000),
+      );
+      // A refused key leaves aisstream.io out of this run; Digitraffic still published.
+      assert.strictEqual((yield* shipsState.pipe(Effect.provide(shipsOn(platform))))?.failures, 0);
+    }),
+  );
 
-      yield* TestClock.adjust('1 minute');
-      const first = yield* versions;
-      assert.isDefined(first);
-      const data = yield* published.pipe(
-        Effect.provide(FeedStore.layer.pipe(Layer.provide(Layer.succeedContext(platform)))),
+  it.effect('without an aisstream.io key, publishes Digitraffic alone', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(RECORDED_MS);
+      const socket = scriptedSocket(recordedMessages, { code: 1006, reason: '' });
+      const data = yield* Effect.andThen(refreshShips, published).pipe(
+        Effect.provide(shipsOn(Platform.layerMemory(), fakeHttp(), socket)),
       );
       assert.includeMembers([...data.mmsi], [255806247]);
-
-      yield* Scope.close(scope, Exit.void);
-      const last = yield* versions;
-      assert.notStrictEqual(last, first);
-      // A poll at once and another a minute later, a publish each minute, and the last on the way out.
-      assert.deepStrictEqual(jobs().toSorted(), [
-        'digitraffic ok',
-        'digitraffic ok',
-        'publish ok',
-        'publish ok',
-      ]);
+      assert.notIncludeMembers([...data.mmsi], AISSTREAM);
+      assert.lengthOf(socket.sent, 0);
     }),
   );
 
-  it.effect('holds an aisstream.io connection per run, heard into the tracker', () =>
+  it.effect('records a failure and keeps the snapshot when neither source answers', () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse('2026-11-16T01:22:05Z'));
-      const socket = scriptedSocket(recordedMessages, { code: 1006, reason: '' });
-      yield* listen.pipe(Effect.provideService(Socket.WebSocketConstructor, socket.make));
-      const data = yield* (yield* ShipTracker).publish;
-      assert.includeMembers([...data.mmsi], [431011136, 211518790, 338534526, 314322000]);
-      assert.strictEqual(row(data, 431011136)?.name, 'YAMABISHIMARU NO.18');
-    }).pipe(Effect.provide(trackerOn(Platform.layerMemory({ secrets: { AISSTREAM_KEY: 'test-key' } })))),
+      yield* TestClock.setTime(RECORDED_MS);
+      const platform = Layer.succeedContext(yield* Layer.build(Platform.layerMemory(withKey)));
+      yield* refreshShips.pipe(Effect.provide(shipsOn(platform)));
+      const before = yield* shipsState.pipe(Effect.provide(shipsOn(platform)));
+
+      yield* TestClock.adjust('5 minutes');
+      const silent = scriptedSocket([], { code: 1011, reason: 'overloaded' });
+      yield* refreshShips.pipe(
+        Effect.provide(
+          shipsOn(
+            platform,
+            fakeHttp(() => undefined),
+            silent,
+          ),
+        ),
+      );
+      const after = yield* shipsState.pipe(Effect.provide(shipsOn(platform)));
+      assert.strictEqual(after?.version, before?.version);
+      assert.strictEqual(after?.failures, 1);
+      assert.include(after?.error, 'aisstream.io');
+      assert.include(after?.error, 'digitraffic');
+    }),
   );
 });
