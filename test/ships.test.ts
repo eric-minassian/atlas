@@ -1,6 +1,6 @@
 import { assert, describe, it } from '@effect/vitest';
 import { Platform } from '@ericminassian/platform';
-import { Effect, Fiber, Layer, Option } from 'effect';
+import { Duration, Effect, Fiber, Layer, Option } from 'effect';
 import { Socket } from 'effect/socket';
 import { TestClock } from 'effect/testing';
 import type { ShipData } from '../src/domain.ts';
@@ -9,6 +9,7 @@ import {
   AisCollector,
   cleanText,
   mergeShips,
+  OPEN_TIMEOUT,
   parseAisTime,
   type Position,
   readDigitraffic,
@@ -49,12 +50,14 @@ const row = (data: ShipData, mmsi: number) => {
 };
 
 /**
- * A WebSocket that answers the subscription with `frames` (as binary, like
- * aisstream.io), then closes with `closeWith` if given.
+ * A WebSocket that opens once `opened` resolves (at once by default), answers
+ * the subscription with `frames` (as binary, like aisstream.io), then closes
+ * with `closeWith` if given.
  */
 const scriptedSocket = (
   frames: ReadonlyArray<string>,
   closeWith?: { code: number; reason: string },
+  opened: Promise<void> = Promise.resolve(),
 ): { make: Socket.WebSocketConstructor['Service']; sent: string[] } => {
   const sent: string[] = [];
   const make: Socket.WebSocketConstructor['Service'] = () => {
@@ -87,10 +90,12 @@ const scriptedSocket = (
         socket.readyState = 3;
       },
     };
-    setTimeout(() => {
-      socket.readyState = 1;
-      emit('open', {});
-    }, 0);
+    void opened.then(() =>
+      setTimeout(() => {
+        socket.readyState = 1;
+        emit('open', {});
+      }, 0),
+    );
     return socket;
   };
   return { make, sent };
@@ -380,6 +385,48 @@ describe('ships: cron', () => {
       const data = yield* Fiber.join(run);
       assert.includeMembers([...data.mmsi], AISSTREAM);
       assert.lengthOf(socket.sent, 1);
+    }),
+  );
+
+  it.effect('listens from the first message, however long aisstream.io takes to open', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(RECORDED_MS);
+      let open = () => {};
+      const socket = scriptedSocket(recordedMessages, undefined, new Promise((resolve) => (open = resolve)));
+      let done = false;
+      const run = yield* Effect.forkChild(
+        Effect.andThen(refreshShips, published).pipe(
+          Effect.provide(shipsOn(Platform.layerMemory(withKey), fakeHttp(), socket)),
+          Effect.ensuring(Effect.sync(() => (done = true))),
+        ),
+      );
+      const settle = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      yield* settle;
+      yield* TestClock.adjust('30 seconds');
+      open();
+      yield* settle;
+      yield* TestClock.adjust(Duration.subtract(LISTEN, Duration.seconds(1)));
+      assert.isFalse(done);
+      yield* TestClock.adjust('1 second');
+      const data = yield* Fiber.join(run);
+      assert.includeMembers([...data.mmsi], AISSTREAM);
+    }),
+  );
+
+  it.effect('gives up on a connection that never opens, and publishes Digitraffic alone', () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(RECORDED_MS);
+      const socket = scriptedSocket(recordedMessages, undefined, new Promise(() => {}));
+      const run = yield* Effect.forkChild(
+        Effect.andThen(refreshShips, published).pipe(
+          Effect.provide(shipsOn(Platform.layerMemory(withKey), fakeHttp(), socket)),
+        ),
+      );
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      yield* TestClock.adjust(OPEN_TIMEOUT);
+      const data = yield* Fiber.join(run);
+      assert.includeMembers([...data.mmsi], [255806247]);
+      assert.notIncludeMembers([...data.mmsi], AISSTREAM);
     }),
   );
 
