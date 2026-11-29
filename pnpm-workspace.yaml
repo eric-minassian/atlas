@@ -1,8 +1,6 @@
 # esbuild (used by `plat build`) installs its native binary with a build script.
 allowBuilds:
   esbuild: true
+# The platform's own packages (eric-minassian/platform) are used the day they're released.
 minimumReleaseAgeExclude:
-  - '@ericminassian/plat@0.4.0'
-  - '@ericminassian/platform-core@0.4.0'
-  - '@ericminassian/platform-engine@0.4.0'
-  - '@ericminassian/platform@0.4.0'
+  - '@ericminassian/*'
