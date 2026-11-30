@@ -1,3 +1,4 @@
+import { deploymentState } from '@ericminassian/platform/e2e';
 import { defineConfig, devices } from '@playwright/test';
 
 // Browser tests (`pnpm test:e2e`). CI runs them with BASE_URL set: against each
@@ -10,6 +11,9 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   reporter: process.env.CI ? [['github'], ['list']] : 'list',
   use: {
+    // In CI, the platform's pin for the deployment under test (a cookie on its host), so the
+    // tests run on the new build before the public route reaches every edge.
+    storageState: deploymentState(),
     baseURL,
     // CI uploads test-results/ (traces included) when a run fails.
     trace: 'retain-on-failure',
