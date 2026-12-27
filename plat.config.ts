@@ -1,5 +1,5 @@
 import { defineApp, queue } from '@ericminassian/platform/config';
-import type { RefreshJob } from './src/domain.ts';
+import { RefreshJob } from './src/domain.ts';
 
 // Atlas pulls public datasets on a schedule and serves them as snapshots.
 // `tick` runs every minute and queues a `refresh` for each feed that is due;
@@ -34,7 +34,7 @@ const app = defineApp({
   secrets: ['CESIUM_ION_TOKEN', 'ARCGIS_API_KEY', 'MAPILLARY_TOKEN', 'AISSTREAM_KEY', 'WINDY_WEBCAMS_KEY'],
   // One attempt each: a refresh records a failing source itself, and the next tick tries
   // again, so a platform retry would only race the next refresh of the same feed.
-  queues: { refresh: queue<RefreshJob>({ maxAttempts: 1 }) },
+  queues: { refresh: queue(RefreshJob, { maxAttempts: 1 }) },
   crons: {
     tick: { schedule: 'rate(1 minute)', maxAttempts: 1 },
     // Mostly waiting on the socket, so little memory, in a function of its own; up to 40 s to
