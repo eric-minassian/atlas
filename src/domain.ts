@@ -46,7 +46,7 @@ export const scheduledFeedIds = feedIds.filter(
 );
 export const ScheduledFeedId = Schema.Literals(scheduledFeedIds);
 
-/** Body of the `refresh` queue (`queue<RefreshJob>()` in plat.config.ts). */
+/** Body of the `refresh` queue (plat.config.ts). */
 export const RefreshJob = Schema.Struct({ feed: ScheduledFeedId });
 export type RefreshJob = typeof RefreshJob.Type;
 

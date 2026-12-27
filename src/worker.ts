@@ -1,8 +1,8 @@
 import { defineWorker, Platform } from '@ericminassian/platform';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Socket } from 'effect/socket';
-import { RefreshJob } from './domain.ts';
+import app from '../plat.config.ts';
 import { FeedStore } from './feeds.ts';
 import { Sources } from './ingest/index.ts';
 import { Refresher } from './refresh.ts';
@@ -22,6 +22,7 @@ export const WorkerLive = Refresher.layer.pipe(
 // what it heard. Each records its own failures, so a run only fails (and
 // retries) on a defect.
 export default defineWorker({
+  app,
   layer: WorkerLive,
 
   crons: {
@@ -30,10 +31,6 @@ export default defineWorker({
   },
 
   queues: {
-    refresh: (message) =>
-      Effect.gen(function* () {
-        const { feed } = yield* Schema.decodeEffect(RefreshJob)(message.body);
-        yield* (yield* Refresher).refresh(feed);
-      }),
+    refresh: (message) => Effect.flatMap(Refresher, (refresher) => refresher.refresh(message.body.feed)),
   },
 });

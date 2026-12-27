@@ -38,7 +38,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 5000,
     rolldownOptions: {
       output: {
-        manualChunks: (id) => (/[\\/](@cesium|cesium)[\\/]/.test(id) ? 'cesium' : undefined),
+        codeSplitting: { groups: [{ name: 'cesium', test: /[\\/](@cesium|cesium)[\\/]/ }] },
       },
       // satellite.js re-exports a WebAssembly propagator from its entry and
       // declares no `sideEffects`; we only use the JS one.

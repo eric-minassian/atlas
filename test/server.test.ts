@@ -1,16 +1,11 @@
 import { assert, describe, it } from '@effect/vitest';
 import { Platform, Storage, toFetchHandler } from '@ericminassian/platform';
-import {
-  captureTelemetry,
-  createPlatformFetch,
-  resetPlatform,
-  useTestBindings,
-} from '@ericminassian/platform/testing';
+import { PlatformTest } from '@ericminassian/platform/testing';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { HttpApiClient } from 'effect/http-api';
-import GtfsRealtimeBindings from 'gtfs-realtime-bindings';
-import { afterEach, beforeEach } from 'vitest';
+import { TestClock } from 'effect/testing';
+import config from '../plat.config.ts';
 import { AIRPORT_ZOOM } from '../src/airports.ts';
 import { Api } from '../src/api.ts';
 import { tileAt } from '../src/area.ts';
@@ -75,9 +70,11 @@ const setup = (upstream: Upstream = openMeteo, secrets: Record<string, string> =
   Effect.gen(function* () {
     const http = fakeHttp(upstream);
     const platform = yield* Layer.build(Platform.layerMemory({ secrets }));
-    const app = toFetchHandler(HttpLive.pipe(Layer.provide([Layer.succeedContext(platform), http.layer])));
-    yield* Effect.addFinalizer(() => Effect.promise(app.dispose));
-    const fetch = createPlatformFetch(app);
+    const app = toFetchHandler(HttpLive.pipe(Layer.provide([Layer.succeedContext(platform), http.layer])), {
+      app: config,
+    });
+    const { fetch, telemetry } = yield* PlatformTest.fetch(app);
+    const errors = () => telemetry.events.filter((e) => e.t === 'err');
     const store = Context.get(
       yield* Layer.build(FeedStore.layer.pipe(Layer.provide(Layer.succeedContext(platform)))),
       FeedStore,
@@ -103,22 +100,12 @@ const setup = (upstream: Upstream = openMeteo, secrets: Record<string, string> =
         .read({}, Effect.succeedNone)
         .pipe(Effect.provide([Layer.succeedContext(platform), fakeHttp(recorded).layer]));
     const files = Context.get(platform, Storage).store('feeds');
-    return { client, store, files, get, read, calls: http.calls };
+    return { client, store, files, get, read, errors, calls: http.calls };
   });
 
 const quakes = parseQuakes(
   Schema.decodeSync(Schema.fromJsonString(FeatureCollection))(fixture('usgs.geojson')),
 );
-
-const { transit_realtime } = GtfsRealtimeBindings;
-/** A GTFS-realtime feed with every vehicle's position time set to now. */
-const restamped = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
-  const message = transit_realtime.FeedMessage.decode(bytes);
-  const now = Math.floor(Date.now() / 1000);
-  message.header.timestamp = now;
-  for (const entity of message.entity) if (entity.vehicle) entity.vehicle.timestamp = now;
-  return new Uint8Array(transit_realtime.FeedMessage.encode(message).finish());
-};
 
 const parsedOrThrow = <A>(parsed: A | IngestError): A => {
   if (parsed instanceof IngestError) throw parsed;
@@ -130,17 +117,6 @@ const airports = parsedOrThrow(
 const transitFeeds = parsedOrThrow(parseTransitFeeds(fixture('mobilitydatabase.csv')));
 
 describe('api', () => {
-  let telemetry: ReturnType<typeof captureTelemetry>;
-  beforeEach(() => {
-    useTestBindings({ app: 'atlas' });
-    telemetry = captureTelemetry();
-  });
-  afterEach(() => {
-    telemetry.stop();
-    resetPlatform();
-  });
-  const errors = () => telemetry.events.filter((e) => e.t === 'err');
-
   it.effect('gives the browser the keys it uses, and says which keyed sources are set up', () =>
     Effect.gen(function* () {
       const { client, get } = yield* setup();
@@ -343,11 +319,10 @@ describe('api', () => {
 
   it.effect('serves transit vehicles by tile once the feed catalog is in', () =>
     Effect.gen(function* () {
-      // The API runs on the real clock: the recorded vehicles, re-stamped as just reported.
-      const { client, store, get } = yield* setup((call) =>
-        call.url.host === 'cdn.mbta.com'
-          ? new Response(restamped(fixtureBytes('mbta-vehicles.pb')))
-          : openMeteo(call),
+      // When the vehicles were recorded: their positions have just been reported.
+      yield* TestClock.setTime(1_794_791_869_000);
+      const { client, store, get, errors } = yield* setup((call) =>
+        call.url.host === 'cdn.mbta.com' ? new Response(fixtureBytes('mbta-vehicles.pb')) : openMeteo(call),
       );
       const boston = tileAt(TRANSIT_ZOOM, -71.1516, 42.336);
       const before = yield* Effect.flip(client.live.transit({ params: { z: TRANSIT_ZOOM, ...boston } }));
@@ -392,7 +367,8 @@ describe('api', () => {
     }),
   );
 
-  it.effect('relays cloud tiles for the geographic tiling scheme, and rejects tiles outside it', () =>
+  // Live: the relay waits a moment before it retries.
+  it.live('relays cloud tiles for the geographic tiling scheme, and rejects tiles outside it', () =>
     Effect.gen(function* () {
       const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
       let attempts = 0;
@@ -421,7 +397,7 @@ describe('api', () => {
   it.effect('relays frames of HTTP-only cameras by id, and nothing else', () =>
     Effect.gen(function* () {
       const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
-      const { store, get, calls } = yield* setup((call) =>
+      const { store, get, calls, errors } = yield* setup((call) =>
         call.url.host === 'www.trimarc.org' && call.url.protocol === 'http:'
           ? new Response(jpeg, { headers: { 'content-type': 'image/jpeg' } })
           : undefined,
